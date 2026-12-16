@@ -382,9 +382,17 @@ class MhguHelperApp:
             if found_k:
                 self.var_keys_path.set(found_k)
         if self.last_dump.ok:
+            key_msg = ""
+            if self.last_dump.kind == "nsz_nsp" and self.var_keys_path.get().strip():
+                k_ok, k_info = core.validate_keys_file(self.var_keys_path.get())
+                if not k_ok:
+                    self.lbl_dump_status.configure(fg="#990000")
+                    self.var_dump_status.set(f"Keys Invalid: {k_info}")
+                    return
+                key_msg = f"  ({k_info})"
             self.lbl_dump_status.configure(fg="#006600")
             bid = f"  (Build ID: {self.last_dump.build_id})" if self.last_dump.build_id else ""
-            self.var_dump_status.set(f"OK — {self.last_dump.instructions}{bid}")
+            self.var_dump_status.set(f"OK — {self.last_dump.instructions}{bid}{key_msg}")
         else:
             self.lbl_dump_status.configure(fg="#990000")
             missing = "; ".join(self.last_dump.missing_items)
@@ -412,6 +420,12 @@ class MhguHelperApp:
         )
         if p:
             self.var_keys_path.set(p)
+            if self.var_dump_path.get().strip():
+                self._validate_dump(self.var_dump_path.get())
+            else:
+                k_ok, k_info = core.validate_keys_file(p)
+                self.lbl_dump_status.configure(fg="#006600" if k_ok else "#990000")
+                self.var_dump_status.set(k_info)
 
     def _browse_usb_dir(self) -> None:
         p = filedialog.askdirectory(title="Select USB Drive or Local Staging Folder")

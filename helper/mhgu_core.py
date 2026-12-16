@@ -27,7 +27,7 @@ import zipfile
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-HELPER_VERSION = "0.1.1"
+HELPER_VERSION = "0.1.4"
 TITLE_ID = "PPSA99888"
 EXPECTED_BUILD_ID = "FB08F1D20FD1204FE7070672777F869B"
 EXPECTED_MAIN_SHA256 = "b3935415499549adaf4c0e89822831daa175cfd456a7990791c79be3997645ef"
@@ -232,6 +232,140 @@ def find_prod_keys(user_keys_path: str = "", dump_path: str = "") -> Optional[st
         except OSError:
             pass
     return None
+
+
+_KEYS_64_HEX = {
+    "header_key",
+    "header_key_source",
+    "sd_card_nca_key_source",
+    "sd_card_save_key_source",
+}
+_KEYS_32_HEX = {
+    "aes_kek_generation_source",
+    "aes_key_generation_source",
+    "key_area_key_application_source",
+    "key_area_key_ocean_source",
+    "key_area_key_system_source",
+    "titlekek_source",
+    "header_kek_source",
+    "xci_header_key",
+    "master_key_source",
+    "per_console_key_source",
+    "save_mac_kek_source",
+    "save_mac_key_source",
+    "keyblob_mac_key_source",
+}
+_INDEXED_32_PREFIXES = (
+    "master_key_",
+    "titlekek_",
+    "key_area_key_application_",
+    "key_area_key_ocean_",
+    "key_area_key_system_",
+)
+
+
+def _is_hex_str(s: str) -> bool:
+    return bool(s) and all(c in "0123456789abcdefABCDEF" for c in s)
+
+
+def sanitize_and_validate_prod_keys(raw_text: str) -> Tuple[str, List[str], List[str]]:
+    """Filter prod.keys to valid hactool keys, skipping malformed/wrong-length entries."""
+    kept: dict[str, str] = {}
+    warnings: List[str] = []
+    for lineno, raw_line in enumerate(raw_text.lstrip("\ufeff").splitlines(), 1):
+        line = raw_line.split("#", 1)[0].split(";", 1)[0].strip()
+        if not line or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        key = k.strip().lower()
+        val = v.strip().replace(" ", "").lower()
+
+        expected_len: Optional[int] = None
+        if key in _KEYS_64_HEX:
+            expected_len = 64
+        elif key in _KEYS_32_HEX:
+            expected_len = 32
+        else:
+            for pref in _INDEXED_32_PREFIXES:
+                if key.startswith(pref):
+                    suffix = key[len(pref):]
+                    if len(suffix) == 2 and _is_hex_str(suffix):
+                        expected_len = 32
+                    break
+
+        if expected_len is None:
+            continue
+        if len(val) != expected_len or not _is_hex_str(val):
+            warnings.append(f"line {lineno}: {key} skipped (expected {expected_len} hex digits, got {len(val)})")
+            continue
+        kept[key] = val
+
+    missing: List[str] = []
+    has_header = "header_key" in kept or (
+        "header_kek_source" in kept
+        and "header_key_source" in kept
+        and "aes_kek_generation_source" in kept
+        and "aes_key_generation_source" in kept
+    )
+    if not has_header:
+        missing.append("header_key")
+
+    has_mk = any(f"master_key_{i:02x}" in kept for i in range(6)) or (
+        any(f"key_area_key_application_{i:02x}" in kept for i in (3, 4, 5))
+        and any(f"titlekek_{i:02x}" in kept for i in (3, 4, 5))
+    )
+    if not has_mk:
+        missing.append("master_key_00..05 (or key_area_key_application_03..05)")
+
+    sanitized = "\n".join(f"{k} = {v}" for k, v in kept.items()) + ("\n" if kept else "")
+    return sanitized, missing, warnings
+
+
+def _read_keys_archive_or_file(kp: Path) -> Tuple[str, Optional[str]]:
+    """Return (prod_keys_text, optional_title_keys_text) from a file or .zip."""
+    if kp.suffix.lower() == ".zip":
+        prod_txt: Optional[str] = None
+        title_txt: Optional[str] = None
+        with zipfile.ZipFile(kp, "r") as zf:
+            for n in zf.namelist():
+                bn = Path(n).name.lower()
+                if bn == "prod.keys" and not n.endswith("/"):
+                    prod_txt = zf.read(n).decode("utf-8", errors="ignore")
+                elif bn == "title.keys" and not n.endswith("/"):
+                    title_txt = zf.read(n).decode("utf-8", errors="ignore")
+        if prod_txt is None:
+            raise RuntimeError(f"No prod.keys found inside {kp.name}")
+        return prod_txt, title_txt
+
+    prod_txt = kp.read_text(encoding="utf-8", errors="ignore")
+    sib_tk = kp.parent / "title.keys"
+    title_txt = sib_tk.read_text(encoding="utf-8", errors="ignore") if sib_tk.is_file() else None
+    return prod_txt, title_txt
+
+
+def validate_keys_file(keys_path: str) -> Tuple[bool, str]:
+    """Validate a prod.keys file (or ProdKeys*.zip) for MHGU v1.4.0 decryption."""
+    raw = keys_path.strip().strip('"').strip("'")
+    if not raw:
+        return False, "No prod.keys selected."
+    kp = Path(raw)
+    if kp.is_dir() and (kp / "prod.keys").is_file():
+        kp = kp / "prod.keys"
+    if not kp.is_file():
+        return False, f"Keys file not found: {kp}"
+    try:
+        prod_txt, _ = _read_keys_archive_or_file(kp)
+    except Exception as exc:
+        return False, str(exc)
+    _, missing, warnings = sanitize_and_validate_prod_keys(prod_txt)
+    if missing:
+        return False, (
+            f"prod.keys is missing required key(s): {', '.join(missing)}. "
+            "Re-dump prod.keys from your Switch using Lockpick_RCM."
+        )
+    if warnings:
+        return True, f"Keys OK (auto-cleaned {len(warnings)} malformed/unused key line(s))."
+    return True, "Keys OK."
 
 
 def inspect_dump(path_str: str) -> DumpInfo:
@@ -611,10 +745,13 @@ def _resolve_nsz_hactool(need_nsz: bool = False) -> Tuple[Optional[str], Optiona
 def _extract_titlekeys_from_dirs(dirs: List[Path], out_file: Path, extra_title_keys: Optional[Path] = None) -> int:
     entries: List[str] = []
     if extra_title_keys and extra_title_keys.is_file():
-        for line in extra_title_keys.read_text(encoding="utf-8", errors="ignore").splitlines():
-            s = line.strip()
-            if s and "=" in s and not s.startswith("#"):
-                entries.append(s)
+        for line in extra_title_keys.read_text(encoding="utf-8", errors="ignore").lstrip("\ufeff").splitlines():
+            s = line.split("#", 1)[0].split(";", 1)[0].strip()
+            if "=" not in s:
+                continue
+            rk, tv = (x.strip().replace(" ", "").lower() for x in s.split("=", 1))
+            if len(rk) == 32 and len(tv) == 32 and _is_hex_str(rk) and _is_hex_str(tv):
+                entries.append(f"{rk}={tv}")
     for d in dirs:
         if not d.is_dir():
             continue
@@ -701,25 +838,21 @@ def extract_nsz_nsp(
         switch_dir.mkdir(parents=True, exist_ok=True)
         extra_tk: Optional[Path] = None
 
-        # 1. Stage prod.keys (+ optional title.keys)
-        if kp.suffix.lower() == ".zip":
-            with zipfile.ZipFile(kp, "r") as zf:
-                found_prod = False
-                for n in zf.namelist():
-                    bn = Path(n).name.lower()
-                    if bn in ("prod.keys", "title.keys") and not n.endswith("/"):
-                        (switch_dir / bn).write_bytes(zf.read(n))
-                        if bn == "prod.keys":
-                            found_prod = True
-                        elif bn == "title.keys":
-                            extra_tk = switch_dir / "title.keys"
-                if not found_prod:
-                    raise RuntimeError(f"No prod.keys found inside {kp.name}")
-        else:
-            shutil.copy2(kp, switch_dir / "prod.keys")
-            sibling_tk = kp.parent / "title.keys"
-            if sibling_tk.is_file():
-                extra_tk = sibling_tk
+        # 1. Stage sanitized prod.keys (+ optional title.keys)
+        raw_prod_txt, raw_title_txt = _read_keys_archive_or_file(kp)
+        sanitized_prod, missing_keys, key_warnings = sanitize_and_validate_prod_keys(raw_prod_txt)
+        if key_warnings:
+            log(f"[extract] Note: skipped {len(key_warnings)} malformed/unused prod.keys line(s): {key_warnings[0]}")
+        if missing_keys:
+            raise RuntimeError(
+                f"Your prod.keys is missing required key(s): {', '.join(missing_keys)}. "
+                "Re-dump prod.keys from your Switch using Lockpick_RCM."
+            )
+        (switch_dir / "prod.keys").write_text(sanitized_prod, encoding="utf-8")
+        if raw_title_txt:
+            raw_tk_file = tmp_work / "user_title.keys"
+            raw_tk_file.write_text(raw_title_txt, encoding="utf-8")
+            extra_tk = raw_tk_file
 
         prod_keys = switch_dir / "prod.keys"
 
