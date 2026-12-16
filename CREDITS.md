@@ -88,3 +88,6 @@ This port stands on the shoulders of a huge amount of open-source PlayStation 5 
 ## Home Screen Media (v0.1.1)
 - **Icon (`ps5/sce_sys/icon0.png`):** `morerokk/MHGURecomp` `docs/images/logo.webp` (MIT), centered on a dark radial background.
 - **BGM (`ps5/sce_sys/snd0.at9`):** Joth — *"Fantasy Orchestral Theme"* (CC0 1.0 Public Domain, OpenGameArt).
+
+## Testing
+- **u/Sly-Choober** — SteamOS / Steam Deck PC Helper testing and bug reports.

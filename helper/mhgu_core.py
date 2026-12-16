@@ -27,7 +27,7 @@ import zipfile
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-HELPER_VERSION = "0.1.4"
+HELPER_VERSION = "0.1.5"
 TITLE_ID = "PPSA99888"
 EXPECTED_BUILD_ID = "FB08F1D20FD1204FE7070672777F869B"
 EXPECTED_MAIN_SHA256 = "b3935415499549adaf4c0e89822831daa175cfd456a7990791c79be3997645ef"
@@ -602,10 +602,26 @@ def inspect_dump(path_str: str) -> DumpInfo:
         instructions="Select an MHGU v1.4.0 .nsp / .xci / .nsz file, a .zip archive, or a folder.",
     )
 
+def _bundled_tool_env() -> dict:
+    env = os.environ.copy()
+    if os.name != "nt":
+        extra = [
+            str(d) for d in (BASE_DIR / "tools" / "llvm" / "lib", BASE_DIR / "tools" / "python" / "lib")
+            if d.is_dir()
+        ]
+        if extra:
+            prev = env.get("LD_LIBRARY_PATH", "")
+            env["LD_LIBRARY_PATH"] = ":".join(extra + ([prev] if prev else []))
+    return env
+
+
 def detect_toolchain() -> ToolchainInfo:
+    ext = ".exe" if os.name == "nt" else ""
+    bundled_py = BASE_DIR / "tools" / "python" / "bin" / ("python.exe" if os.name == "nt" else "python3")
+    py_exe = str(bundled_py) if bundled_py.is_file() else sys.executable
+
     # 1. Bundled portable LLVM
     llvm_dir = BASE_DIR / "tools" / "llvm" / "bin"
-    ext = ".exe" if os.name == "nt" else ""
     if (llvm_dir / f"clang{ext}").is_file() and (llvm_dir / f"ld.lld{ext}").is_file():
         return ToolchainInfo(
             ok=True,
@@ -613,7 +629,7 @@ def detect_toolchain() -> ToolchainInfo:
             clang=str(llvm_dir / f"clang{ext}"),
             lld=str(llvm_dir / f"ld.lld{ext}"),
             strip=str(llvm_dir / f"llvm-strip{ext}"),
-            python=sys.executable,
+            python=py_exe,
             detail=f"Bundled LLVM ({llvm_dir})",
         )
 
@@ -628,7 +644,7 @@ def detect_toolchain() -> ToolchainInfo:
             clang=sys_clang,
             lld=sys_lld,
             strip=sys_strip,
-            python=sys.executable,
+            python=py_exe,
             detail=f"System LLVM ({sys_clang})",
         )
 
@@ -1293,7 +1309,7 @@ def build_mhgugame_so(
                     tc.python or sys.executable, str(gen_script),
                     mod_name, str(nso_p), base_addr, str(out_sub), *extra_args,
                 ]
-        r = subprocess.run(cmd, capture_output=True, text=True, creationflags=_NO_WIN)
+        r = subprocess.run(cmd, capture_output=True, text=True, env=_bundled_tool_env(), creationflags=_NO_WIN)
         if r.returncode != 0:
             err_txt = r.stderr[-1200:] or r.stdout[-1200:]
             if "No module named 'lz4'" in err_txt:
@@ -1335,13 +1351,7 @@ def build_mhgugame_so(
     done = 0
 
     # Ensure bundled Linux LLVM finds its shared libraries under tools/llvm/lib
-    sub_env = None
-    if os.name != "nt" and tc.mode == "bundled":
-        llvm_lib = BASE_DIR / "tools" / "llvm" / "lib"
-        if llvm_lib.is_dir():
-            sub_env = os.environ.copy()
-            prev = sub_env.get("LD_LIBRARY_PATH", "")
-            sub_env["LD_LIBRARY_PATH"] = f"{llvm_lib}:{prev}" if prev else str(llvm_lib)
+    sub_env = _bundled_tool_env() if os.name != "nt" and tc.mode == "bundled" else None
 
     def compile_one(src_path: Path) -> Path:
         if cancel_ev and cancel_ev.is_set():
