@@ -1,11 +1,12 @@
-# Exact Component Revisions for PPSA99888 v0.1.0
+# Exact Component Revisions for PPSA99888 (v0.1.2 app / v0.1.5 helper)
 
 MHGURecomp:     https://github.com/morerokk/MHGURecomp @ 7f9fcd6b0014a529e50f81f17e6efb326a89cc2c
 PS5_Vulkan:     https://github.com/mihawk-99/PS5_Vulkan @ 7f492b4c6f67a4e8c8c67a4272cfeef22abea9cc
-PS5_Mesa:       https://github.com/mihawk-99/PS5_Mesa @ 75238ae4db3249803df3deeba47340f6de27962e
+PS5_Mesa:       https://github.com/mihawk-99/PS5_Mesa @ 75238ae4db3249803df3deeba47340f6de27962e (+ patches/radv-videoout-hdr10.patch)
 PS5_PayloadSDK: https://github.com/mihawk-99/PS5_PayloadSDK @ 88d6e41ec7ee7e76d871ff14cd78b5cc4c8e5989
 
 # PC Helper Bundled Toolchains
 LLVM (Win x64):   mstorsjo/llvm-mingw 23.1.7 (minimal clang + ld.lld extract)
 LLVM (Linux x64): llvm/llvm-project 23.1.7 x86_64-linux-gnu (minimal clang + ld.lld extract, MAX_GLIBC=2.34)
 Python (Linux):   astral-sh/python-build-standalone cpython-3.13.18+20261202-x86_64-unknown-linux-gnu
+hactool:          https://github.com/SciresM/hactool (ISC, bundled static win-x64 & linux-x64)

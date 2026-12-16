@@ -1,6 +1,6 @@
 # AGENTS.md — Agent Guide for Forking, Fixing, or Modifying MHGURecomp-PS5
 
-> **Warranty Notice:** This repository and all builds come with **NO WARRANTY** of any kind. Never commit, package, or upload copyrighted game dumps, `mhgugame.so`, `generated/*.c`, keys, firmware, copyrighted art/audio, `.env`, or console IP addresses.
+> **Hygiene Rule:** Never commit, package, or upload copyrighted game dumps, `mhgugame.so`, `generated/*.c`, keys, firmware, copyrighted art/audio, `.env`, or console IP addresses.
 
 This document is written for AI coding agents (Antigravity, Claude Code, Codex, Cursor, etc.) and engineers who want to inspect, modify, debug, or fork this PS5 port — including adapting this architecture to another Switch static recompilation (e.g. MH4U).
 
@@ -25,7 +25,8 @@ Before changing PS5 platform code, linker scripts, or release packaging, read th
 | `ps5/shims.c` | Missing POSIX shims (`ps5dl_*`), virtual-cwd `mhgu_opendir`/`mhgu_access`, and real RFC 1035 UDP DNS resolver (`mhgu_getaddrinfo`/`mhgu_freeaddrinfo`) overriding `libps5platform.a`'s `EAI_FAIL` stub. |
 | `ps5/link-title.sh` | Links Stage 2 `eboot.elf` against RADV (`libvulkan_radeon.ps5.a`), `PS5_PayloadSDK` stubs, `app_crt.cpp`, and signs into `eboot.bin` via `ps5-native-tool`. |
 | `ps5/registries.ld` | Preserves `.data.rel.ro.hle_impls` and `.data.rel.ro.services` under `--gc-sections`. |
-| `ps5/sce_sys/param.json` | Title identity (`PPSA99888`), `attribute3: 524352` (`0x80040` for 120 Hz), `kernel.flexibleMemorySize: 1073741824` (1 GiB). |
+| `ps5/sce_sys/param.json` | Title identity (`PPSA99888`), `attribute: 536870912` (`0x20000000`, `SUPPORT_HDR`), `attribute3: 524352` (`0x80040` for 120 Hz), `kernel.flexibleMemorySize: 1073741824` (1 GiB). |
+| `patches/radv-videoout-hdr10.patch` | RADV `wsi_common_videoout.c` patch adding native HDR10 (`BT2100_PQ`) scanout, capability check (`size == 8`), and `(size, pixel_format)` buffer-set keying. |
 | `patches/MHGURecomp-ps5.patch` | Complete clean diff against `morerokk/MHGURecomp @ 7f9fcd6b` (split gamelib loader, native IME hooks, dynamic BC3 `confirm_on_x` glyph swap in `prompts.c`, `menu_confirm.h` sync, PS5 audio/UI/Vulkan glue). |
 | `patches/upstream-*.patch` | Two standalone upstream bug fixes (`runtime/hle/input.c` Npad offset `0x38 -> 0x30`; `runtime/hle/movie.c` `dec_dtor` & `dec_get_output_buffer_md`). |
 | `helper/mhgu_core.py` | Platform-independent Python backend: NSZ/NSP/XCI + `prod.keys` extraction, `gen.py` invocation, native Windows/Linux LLVM `mhgugame.so` compilation, mod manager, 4-thread plain FTP / USB staging. |
@@ -44,7 +45,8 @@ Before changing PS5 platform code, linker scripts, or release packaging, read th
    - `SceImeDialogParam` strings are **16-bit UTF-16LE (`uint16_t*`)**, not 4-byte `wchar_t*`.
 4. **DNS on PS5 (`libps5platform.a`):** `ps5_getaddrinfo` is a 4-instruction stub returning `EAI_FAIL (4)`. `ps5/link-title.sh` filters out `--defsym=getaddrinfo=ps5_getaddrinfo` and binds `mhgu_getaddrinfo` / `mhgu_freeaddrinfo` from `ps5/shims.c`.
 5. **Graceful Exit:** Never force-kill (`ps5vkctl kill`) a running title; write `/data/mhgu/exit.flag` over FTP and wait for clean exit (`code 0`) before overwriting `eboot.bin`.
-6. **Future HDR10 Work:** `MHGURecomp/runtime/nvn/vulkan/hdr.c` already implements real native RGBA16F → HDR10 BT.2020 PQ encoding. To enable it on PS5, add `A2B10G10R10` / `VK_COLOR_SPACE_HDR10_ST2084_EXT` scanout to `PS5_Mesa/src/vulkan/wsi/wsi_common_videoout.c` and rebuild `libvulkan_radeon.ps5.a`.
+6. **Native HDR10 (BT.2020 PQ):** Implemented via `patches/radv-videoout-hdr10.patch` in `PS5_Vulkan/.deps/work/radv-src/src/vulkan/wsi/wsi_common_videoout.c` and `attribute: 536870912` (`0x20000000`, `SUPPORT_HDR`) in `ps5/sce_sys/param.json`. `sceVideoOutGetDeviceCapabilityInfo_` strictly requires `size == 8`, and VideoOut limits total buffer sets to 3 (keyed by `(size, pixel_format)` to avoid `0x80290001` flicker on HDR toggle).
+7. **Linux / SteamOS Packaging:** Always distribute Linux PC Helpers as `.tar.gz` (never `.zip`) because KDE Ark / Dolphin on SteamOS extracts `.zip` symlinks (`python3`, `clang`, `ld.lld`) as plain text files.
 
 ## 4. How to Reconstruct & Build From Source
 

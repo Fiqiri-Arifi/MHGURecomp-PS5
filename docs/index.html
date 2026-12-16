@@ -11,11 +11,11 @@
   <meta property="og:title" content="MHGURecomp PS5 — Monster Hunter Generations Ultimate for PlayStation 5">
   <meta property="og:description" content="Native PS5 port of Monster Hunter Generations Ultimate (PPSA99888): 4K/120 Hz RADV Vulkan, DualSense, native PS5 keyboard, online multiplayer, mods, and Windows/Linux PC Helpers.">
   <meta property="og:url" content="https://fiqiri-arifi.github.io/MHGURecomp-PS5/">
-  <meta property="og:image" content="https://raw.githubusercontent.com/Fiqiri-Arifi/MHGURecomp-PS5/v0.1.1/ps5/sce_sys/icon0.png">
+  <meta property="og:image" content="https://raw.githubusercontent.com/Fiqiri-Arifi/MHGURecomp-PS5/main/ps5/sce_sys/icon0.png">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="MHGURecomp PS5 — Monster Hunter Generations Ultimate for PS5">
   <meta name="twitter:description" content="Native PS5 port (PPSA99888): up to 4K/120 Hz, DualSense, native PS5 keyboard, online play, mods, and Windows/Linux PC Helpers.">
-  <meta name="twitter:image" content="https://raw.githubusercontent.com/Fiqiri-Arifi/MHGURecomp-PS5/v0.1.1/ps5/sce_sys/icon0.png">
+  <meta name="twitter:image" content="https://raw.githubusercontent.com/Fiqiri-Arifi/MHGURecomp-PS5/main/ps5/sce_sys/icon0.png">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -24,12 +24,12 @@
     "alternateName": "Monster Hunter Generations Ultimate PS5 Port (PPSA99888)",
     "applicationCategory": "GameApplication",
     "operatingSystem": "PlayStation 5 (Homebrew)",
-    "softwareVersion": "0.1.1",
+    "softwareVersion": "0.1.5",
     "license": "https://opensource.org/licenses/MIT",
     "url": "https://fiqiri-arifi.github.io/MHGURecomp-PS5/",
     "codeRepository": "https://github.com/Fiqiri-Arifi/MHGURecomp-PS5",
     "downloadUrl": "https://github.com/Fiqiri-Arifi/MHGURecomp-PS5/releases/latest",
-    "image": "https://raw.githubusercontent.com/Fiqiri-Arifi/MHGURecomp-PS5/v0.1.1/ps5/sce_sys/icon0.png",
+    "image": "https://raw.githubusercontent.com/Fiqiri-Arifi/MHGURecomp-PS5/main/ps5/sce_sys/icon0.png",
     "author": {
       "@type": "Person",
       "name": "Fiqiri-Arifi",
@@ -61,7 +61,7 @@
 <body>
   <main>
     <div class="hero">
-      <img src="https://raw.githubusercontent.com/Fiqiri-Arifi/MHGURecomp-PS5/v0.1.1/ps5/sce_sys/icon0.png" alt="MHGURecomp PS5 Icon">
+      <img src="https://raw.githubusercontent.com/Fiqiri-Arifi/MHGURecomp-PS5/main/ps5/sce_sys/icon0.png" alt="MHGURecomp PS5 Icon">
       <div>
         <h1>MHGURecomp PS5</h1>
         <div>Native PlayStation 5 Port of <strong>Monster Hunter Generations Ultimate</strong> (<code>PPSA99888</code>)</div>
@@ -71,7 +71,7 @@
     <p><strong>MHGURecomp PS5</strong> is an open-source, split zero-game-code PlayStation 5 homebrew port of <a href="https://github.com/morerokk/MHGURecomp">MHGURecomp</a> running natively on Mesa RADV Vulkan (<code>PS5_Vulkan</code> + <code>PS5_PayloadSDK</code>).</p>
 
     <div class="cta">
-      <a class="btn btn-primary" href="https://github.com/Fiqiri-Arifi/MHGURecomp-PS5/releases/latest">Download Latest Release (v0.1.1)</a>
+      <a class="btn btn-primary" href="https://github.com/Fiqiri-Arifi/MHGURecomp-PS5/releases/latest">Download Latest Release</a>
       <a class="btn btn-secondary" href="https://github.com/Fiqiri-Arifi/MHGURecomp-PS5">View Source on GitHub</a>
       <a class="btn btn-secondary" href="https://github.com/darkxex/ps5-homebrew-catalog/blob/main/apps/PPSA99888.json">ProsperoStore Catalog</a>
     </div>
@@ -82,17 +82,17 @@
 
     <h2>Key Features</h2>
     <ul>
-      <li><strong>Up to 4K &amp; 120 Hz Auto-Detect:</strong> Locks 119.9 FPS on 120 Hz displays and falls back automatically to 60 Hz on 60 Hz TVs.</li>
+      <li><strong>Up to 4K, 120 Hz &amp; Native HDR10:</strong> Locks 119.9 FPS on 120 Hz displays (falling back cleanly to 60 Hz on 60 Hz TVs) with native BT.2020 PQ HDR10 output on HDR displays.</li>
       <li><strong>Full-Screen First-Time Setup Page:</strong> Shows a live checklist of <code>/data/mhgu/</code> files and setup instructions if launched before running the PC Helper.</li>
       <li><strong>Native PS5 System Keyboard:</strong> Uses <code>libSceImeDialog.sprx</code> with DualSense gyro typing for multiplayer chat and naming prompts.</li>
       <li><strong>Online Multiplayer &amp; Mods:</strong> Local Play LDN relay hubs, RomFS HD texture packs, Forge <code>.nro</code> plugins, optional World/Wilds weapon controls, and lossless <code>confirm_on_x</code> glyph swap.</li>
-      <li><strong>All-in-One Windows &amp; Linux PC Helpers:</strong> Bundles portable LLVM 23.1.7 to compile <code>mhgugame.so</code> natively with zero WSL2 required, deploys over FTP or USB, and includes 1-click Save + Mod-Config Export/Import.</li>
+      <li><strong>All-in-One Windows &amp; Linux PC Helpers:</strong> Bundles portable LLVM 23.1.7 and <code>hactool</code> for native <code>.nsp</code>/<code>.xci</code> extraction and <code>mhgugame.so</code> compilation with zero WSL2 required (shipped as <code>.zip</code> for Windows and <code>.tar.gz</code> for Linux/SteamOS), deploys over FTP or USB, and includes 1-click Save + Mod-Config Export/Import.</li>
     </ul>
 
     <h2>Quick Setup</h2>
     <ol>
       <li>Install <strong>MHGURecomp PS5</strong> (<code>PPSA99888</code>) from ProsperoStore or download the PC Helper from <a href="https://github.com/Fiqiri-Arifi/MHGURecomp-PS5/releases/latest">GitHub Releases</a>.</li>
-      <li>Open <code>MHGU-PS5-Helper</code> on Windows or Linux and select your Switch v1.4.0 dump (<code>exefs</code> + <code>romfs</code> or <code>.nsp</code>/<code>.xci</code> + <code>prod.keys</code>).</li>
+      <li>Extract the Helper (Windows <code>.zip</code> or Linux/SteamOS <code>.tar.gz</code>), run <code>MHGU-PS5-Helper</code>, and select your Switch v1.4.0 dump (<code>exefs</code> + <code>romfs</code> or <code>.nsp</code>/<code>.xci</code> + <code>prod.keys</code>).</li>
       <li>Transfer to your PS5 over FTP or USB into <code>/data/mhgu/</code>, then launch <code>PPSA99888</code>.</li>
     </ol>
 

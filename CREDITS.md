@@ -2,8 +2,6 @@
 
 This port stands on the shoulders of a huge amount of open-source PlayStation 5 homebrew, Vulkan driver, and static recompilation work. Below is a full map of **every upstream project, what exact part of it was used, and where it lives in this repository**.
 
-> **Disclaimer:** This project is provided **"AS IS"**, with **ABSOLUTELY NO WARRANTY** of any kind, express or implied. Use at your own risk.
-
 ---
 
 ## Core Upstream Runtime
@@ -79,8 +77,9 @@ This port stands on the shoulders of a huge amount of open-source PlayStation 5 
 
 ## PC Helper & Distribution Ecosystem
 
-- **`mstorsjo/llvm-mingw` (LLVM 23.1.7)** — Minimal `clang` + `ld.lld` extract bundled in `MHGU-PS5-Helper-v0.1.0-win-x64.zip` for 100% native Windows `mhgugame.so` compilation with zero WSL2 dependency.
-- **`llvm/llvm-project` (LLVM 23.1.7 Linux x86-64)** — Minimal `clang` + `ld.lld` extract (`MAX_GLIBC=2.34`) bundled in `MHGU-PS5-Helper-v0.1.0-linux-x64.zip`.
+- **`mstorsjo/llvm-mingw` (LLVM 23.1.7)** — Minimal `clang` + `ld.lld` extract bundled in `MHGU-PS5-Helper-*-win-x64.zip` for 100% native Windows `mhgugame.so` compilation with zero WSL2 dependency.
+- **`llvm/llvm-project` (LLVM 23.1.7 Linux x86-64)** — Minimal `clang` + `ld.lld` extract (`MAX_GLIBC=2.34`) bundled in `MHGU-PS5-Helper-*-linux-x64.tar.gz`.
+- **`SciresM/hactool` (ISC)** — Native `.nsp`/`.xci` extraction bundled in both Windows and Linux PC Helpers.
 - **`astral-sh/python-build-standalone` (CPython 3.13.18)** — Standalone relocatable Python + `tkinter` runtime bundled in the Linux helper.
 - **`darkxex/ProsperoStore` & `darkxex/ps5-homebrew-catalog`** — PS5 homebrew catalog schema (`apps/PPSA99888.json`) and folder packaging spec.
 - **Community Mod Authors** — All optional mods in `helper/mods_catalog.json` are fetched directly from their upstream sources at install time; zero third-party mod binaries are redistributed here.
