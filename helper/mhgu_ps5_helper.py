@@ -129,12 +129,12 @@ class MhguHelperApp:
         row1.pack(fill="x")
         ttk.Entry(row1, textvariable=self.var_dump_path).pack(side="left", fill="x", expand=True, padx=(0, 6))
         ttk.Button(row1, text="Browse Folder...", command=self._browse_dump_folder).pack(side="left", padx=(0, 4))
-        ttk.Button(row1, text="Browse .zip...", command=self._browse_dump_zip).pack(side="left", padx=(0, 4))
+        ttk.Button(row1, text="Browse File (.nsp/.xci/.zip)...", command=self._browse_dump_zip).pack(side="left", padx=(0, 4))
         ttk.Button(row1, text="What's Needed?", command=self._show_dump_help).pack(side="left")
 
         row1k = ttk.Frame(g1)
         row1k.pack(fill="x", pady=(5, 0))
-        tk.Label(row1k, text="Keys (only for .nsz/.nsp):", font=("Segoe UI", 8), bg="#F0F0F0").pack(side="left", padx=(0, 6))
+        tk.Label(row1k, text="Keys (for .nsp/.xci/.nsz):", font=("Segoe UI", 8), bg="#F0F0F0").pack(side="left", padx=(0, 6))
         ttk.Entry(row1k, textvariable=self.var_keys_path).pack(side="left", fill="x", expand=True, padx=(0, 6))
         ttk.Button(row1k, text="Browse prod.keys / .zip...", command=self._browse_keys_file).pack(side="left")
 
@@ -377,24 +377,29 @@ class MhguHelperApp:
 
     def _validate_dump(self, path_str: str) -> None:
         self.last_dump = core.inspect_dump(path_str)
+        if self.last_dump.kind == "nsz_nsp" and not self.var_keys_path.get().strip():
+            found_k = core.find_prod_keys("", path_str)
+            if found_k:
+                self.var_keys_path.set(found_k)
         if self.last_dump.ok:
             self.lbl_dump_status.configure(fg="#006600")
-            self.var_dump_status.set(f"OK — {self.last_dump.instructions}  (Build ID: {self.last_dump.build_id})")
+            bid = f"  (Build ID: {self.last_dump.build_id})" if self.last_dump.build_id else ""
+            self.var_dump_status.set(f"OK — {self.last_dump.instructions}{bid}")
         else:
             self.lbl_dump_status.configure(fg="#990000")
             missing = "; ".join(self.last_dump.missing_items)
             self.var_dump_status.set(f"Missing/Invalid: {missing}  —  {self.last_dump.instructions}")
 
     def _browse_dump_folder(self) -> None:
-        p = filedialog.askdirectory(title="Select MHGU v1.4.0 Folder (containing exefs/ and romfs/)")
+        p = filedialog.askdirectory(title="Select MHGU v1.4.0 Folder (.nsp/.xci/.nsz or exefs/ + romfs/)")
         if p:
             self.var_dump_path.set(p)
             self._validate_dump(p)
 
     def _browse_dump_zip(self) -> None:
         p = filedialog.askopenfilename(
-            title="Select MHGU v1.4.0 .zip Archive",
-            filetypes=[("ZIP archives", "*.zip"), ("All files", "*.*")],
+            title="Select MHGU v1.4.0 .nsp / .xci / .nsz / .zip",
+            filetypes=[("Switch Game / Archive", "*.nsp *.xci *.nsz *.zip"), ("All files", "*.*")],
         )
         if p:
             self.var_dump_path.set(p)
@@ -421,7 +426,9 @@ class MhguHelperApp:
             "  • Main Build ID: FB08F1D20FD1204FE7070672777F869B\n"
             "  • Decrypted exefs/ folder (main, sdk, subsdk*, main.npdm)\n"
             "  • Decrypted romfs/ folder (~35,500 files, ~11.5 GiB)\n\n"
-            "Either select the extracted folder or a .zip containing exefs/ and romfs/.\n\n"
+            "Accepted formats:\n"
+            "  • Switch .nsp / .xci / .nsz (Base + v1.4.0 Update, or merged v1.4.0) + prod.keys\n"
+            "  • Extracted folder or .zip containing exefs/ and romfs/\n\n"
             "On PS5:\n"
             "  • Jailbroken PS5 with ShadowMountPlus (to register PPSA99888)\n"
             "  • For FTP deploy: ONLY ftpsrv (port 2121) or etaHEN FTP (port 1337).\n"
@@ -608,9 +615,17 @@ class MhguHelperApp:
         so_path = self.out_dir / "mhgugame.so"
         ini_path = self.out_dir / "mhgurecomp.ini"
         core.write_mhgurecomp_ini(ini_path, self.var_auto_res.get(), self.var_world_ctrl.get())
+        keys_path = self.var_keys_path.get()
         if self.var_target_mode.get() == "usb":
+            if self.var_dump_path.get().strip():
+                self._validate_dump(self.var_dump_path.get())
+            dump_arg = self.last_dump if self.last_dump.ok else None
             dest = Path(self.var_usb_dir.get().strip() or str(self.out_dir / "usb_stage"))
             def job_usb() -> None:
+                mat = (
+                    core.materialize_dump(dump_arg, keys_path, self.out_dir, exefs_only=False, log=self._log, progress=self._set_progress, cancel_ev=self.cancel_ev)
+                    if dump_arg else None
+                )
                 core.export_usb(
                     dest,
                     so_path if so_path.is_file() else None,
@@ -619,6 +634,7 @@ class MhguHelperApp:
                     self.mods_dir if self.mods_dir.is_dir() else None,
                     self._log,
                     self._set_progress,
+                    dump=mat,
                 )
             self._run_bg(job_usb)
         else:
@@ -628,12 +644,18 @@ class MhguHelperApp:
             except ValueError:
                 messagebox.showwarning("Invalid Port", "Enter a valid FTP port (e.g. 2121 or 1337).")
                 return
-            self._validate_dump(self.var_dump_path.get()) if self.var_dump_path.get().strip() else None
+            if self.var_dump_path.get().strip():
+                self._validate_dump(self.var_dump_path.get())
+            dump_arg = self.last_dump if self.last_dump.ok else None
             def job_ftp() -> None:
+                mat = (
+                    core.materialize_dump(dump_arg, keys_path, self.out_dir, exefs_only=False, log=self._log, progress=self._set_progress, cancel_ev=self.cancel_ev)
+                    if dump_arg else None
+                )
                 core.deploy_ftp(
                     ip, port,
                     so_path if so_path.is_file() else None,
-                    self.last_dump if self.last_dump.ok else None,
+                    mat,
                     ini_path,
                     self.var_install_app.get(),
                     self.mods_dir if self.mods_dir.is_dir() else None,
@@ -655,19 +677,26 @@ class MhguHelperApp:
         ip = self.var_ps5_ip.get().strip()
         port = int(self.var_ps5_port.get().strip() or "2121") if mode == "ftp" else 2121
         usb_dest = Path(self.var_usb_dir.get().strip() or str(self.out_dir / "usb_stage"))
+        keys_path = self.var_keys_path.get()
         def job() -> None:
             ini = self.out_dir / "mhgurecomp.ini"
             core.write_mhgurecomp_ini(ini, self.var_auto_res.get(), self.var_world_ctrl.get())
+            mat = core.materialize_dump(
+                self.last_dump, keys_path, self.out_dir, exefs_only=False,
+                log=self._log, progress=self._set_progress, cancel_ev=self.cancel_ev,
+            )
+            if self.cancel_ev.is_set():
+                return
             so_path = core.build_mhgugame_so(
-                self.last_dump, self.out_dir, self.toolchain, self._log, self._set_progress,
-                self.cancel_ev, keys_path=self.var_keys_path.get(),
+                mat, self.out_dir, self.toolchain, self._log, self._set_progress,
+                self.cancel_ev, keys_path=keys_path,
             )
             if self.cancel_ev.is_set():
                 return
             if mode == "usb":
-                core.export_usb(usb_dest, so_path, ini, self.var_install_app.get(), self.mods_dir if self.mods_dir.is_dir() else None, self._log, self._set_progress)
+                core.export_usb(usb_dest, so_path, ini, self.var_install_app.get(), self.mods_dir if self.mods_dir.is_dir() else None, self._log, self._set_progress, dump=mat)
             else:
-                core.deploy_ftp(ip, port, so_path, self.last_dump, ini, self.var_install_app.get(), self.mods_dir if self.mods_dir.is_dir() else None, self._log, self._set_progress, self.cancel_ev)
+                core.deploy_ftp(ip, port, so_path, mat, ini, self.var_install_app.get(), self.mods_dir if self.mods_dir.is_dir() else None, self._log, self._set_progress, self.cancel_ev)
         self._run_bg(job)
 
     def _on_download_mods(self) -> None:

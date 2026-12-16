@@ -110,17 +110,141 @@ def _find_exefs_romfs_in_dir(root: Path) -> Tuple[Optional[Path], Optional[Path]
     return None, None
 
 
+SWITCH_PKG_EXTS = (".nsp", ".xci", ".nsz")
+
+
+def _pair_switch_packages(
+    pkgs: List[Path],
+    selected: Optional[Path] = None,
+) -> Tuple[Optional[str], Optional[str], bool]:
+    """Return (base_pkg, upd_pkg, is_single_merged) from a list of .nsp/.xci/.nsz files."""
+    if not pkgs:
+        return None, None, False
+    # Filter out tiny DLC packages (< 10 MiB or DLC title ID 0100770008DD9xxx)
+    non_dlc = [
+        f for f in pkgs
+        if "0100770008DD9" not in f.name.upper() and f.stat().st_size >= 10 * 1024 * 1024
+    ]
+    candidates = sorted(non_dlc or pkgs, key=lambda f: f.stat().st_size, reverse=True)
+
+    if len(candidates) == 1:
+        f = candidates[0]
+        un = f.name.upper()
+        is_upd_only = ("0100770008DD8800" in un or "V262144" in un or "UPDATE" in un) and f.stat().st_size < 4 * 1024 * 1024 * 1024
+        if is_upd_only:
+            return None, str(f), False
+        return str(f), None, True
+
+    base_pkg: Optional[str] = None
+    upd_pkg: Optional[str] = None
+    for f in candidates:
+        un = f.name.upper()
+        if "0100770008DD8800" in un or "V262144" in un or "1.4.0" in un or "UPDATE" in un or "UPD" in un:
+            upd_pkg = upd_pkg or str(f)
+        elif "0100770008DD8000" in un or "[V0]" in un or "BASE" in un:
+            base_pkg = base_pkg or str(f)
+
+    # Size-based fallback when filenames are generic (e.g. game.nsp + update.nsp)
+    if not base_pkg and not upd_pkg:
+        if len(candidates) == 1:
+            return str(candidates[0]), None, True
+        base_pkg = str(candidates[0])
+        upd_candidates = [f for f in candidates[1:] if str(f) != base_pkg and f.stat().st_size < 2 * 1024 * 1024 * 1024]
+        upd_pkg = str(upd_candidates[0]) if upd_candidates else str(candidates[-1])
+    elif base_pkg and not upd_pkg and len(candidates) >= 2:
+        for f in candidates:
+            if str(f) != base_pkg:
+                upd_pkg = str(f)
+                break
+    elif upd_pkg and not base_pkg and len(candidates) >= 2:
+        for f in candidates:
+            if str(f) != upd_pkg:
+                base_pkg = str(f)
+                break
+    elif base_pkg and not upd_pkg and len(candidates) == 1:
+        return base_pkg, None, True
+    elif upd_pkg and not base_pkg and len(candidates) == 1:
+        # User only has update file? Let extract_nsz_nsp or caller see upd_pkg without base
+        return None, upd_pkg, False
+
+    return base_pkg, upd_pkg, False
+
+
+def _scan_switch_packages(root: Path) -> List[Path]:
+    """Scan root and 1 subfolder level deep for .nsp/.xci/.nsz files."""
+    pkgs: List[Path] = []
+    if not root.is_dir():
+        return pkgs
+    for entry in root.iterdir():
+        if entry.is_file() and entry.suffix.lower() in SWITCH_PKG_EXTS:
+            pkgs.append(entry)
+        elif entry.is_dir():
+            try:
+                for sub in entry.iterdir():
+                    if sub.is_file() and sub.suffix.lower() in SWITCH_PKG_EXTS:
+                        pkgs.append(sub)
+            except OSError:
+                pass
+    return sorted(pkgs, key=lambda f: f.stat().st_size, reverse=True)
+
+
+def find_prod_keys(user_keys_path: str = "", dump_path: str = "") -> Optional[str]:
+    """Locate prod.keys (or ProdKeys*.zip) from user input or common emulator paths."""
+    raw = user_keys_path.strip().strip('"').strip("'")
+    if raw:
+        kp = Path(raw)
+        if kp.is_file():
+            return str(kp)
+        if kp.is_dir() and (kp / "prod.keys").is_file():
+            return str(kp / "prod.keys")
+
+    candidates: List[Path] = []
+    if dump_path:
+        dp = Path(dump_path.strip().strip('"').strip("'"))
+        d_dir = dp if dp.is_dir() else dp.parent
+        candidates.extend([
+            d_dir / "prod.keys",
+            d_dir / "keys" / "prod.keys",
+            d_dir.parent / "prod.keys",
+        ])
+    home = Path.home()
+    candidates.append(home / ".switch" / "prod.keys")
+    if os.name == "nt":
+        appdata = Path(os.environ.get("APPDATA", str(home / "AppData" / "Roaming")))
+        candidates.extend([
+            appdata / "Ryujinx" / "system" / "prod.keys",
+            appdata / "yuzu" / "keys" / "prod.keys",
+            appdata / "eden" / "keys" / "prod.keys",
+            appdata / "suyu" / "keys" / "prod.keys",
+        ])
+    else:
+        xdg = Path(os.environ.get("XDG_DATA_HOME", str(home / ".local" / "share")))
+        candidates.extend([
+            home / ".config" / "Ryujinx" / "system" / "prod.keys",
+            xdg / "yuzu" / "keys" / "prod.keys",
+            xdg / "eden" / "keys" / "prod.keys",
+        ])
+    candidates.append(BASE_DIR / "prod.keys")
+    for c in candidates:
+        try:
+            if c.is_file():
+                return str(c)
+        except OSError:
+            pass
+    return None
+
+
 def inspect_dump(path_str: str) -> DumpInfo:
-    raw = path_str.strip().strip('"')
+    raw = path_str.strip().strip('"').strip("'")
     if not raw:
         return DumpInfo(
             ok=False,
             source_path="",
             kind="missing",
-            missing_items=["No game folder or .zip selected"],
+            missing_items=["No game files selected"],
             instructions=(
-                "Select your legally dumped, decrypted MHGU v1.4.0 folder "
-                "(containing exefs/ and romfs/) or a .zip archive containing them."
+                "Select your legally dumped MHGU v1.4.0 .nsp / .xci / .nsz file, "
+                "a folder containing them (or exefs/ + romfs/), or a .zip archive."
             ),
         )
     p = Path(raw)
@@ -130,21 +254,85 @@ def inspect_dump(path_str: str) -> DumpInfo:
             source_path=str(p),
             kind="missing",
             missing_items=[f"Path not found: {p}"],
-            instructions="Check the path and select an existing folder or .zip archive.",
+            instructions="Check the path and select an existing file or folder.",
         )
 
+    # 1. Direct Switch package file (.nsp, .xci, .nsz)
+    if p.is_file() and p.suffix.lower() in SWITCH_PKG_EXTS:
+        siblings = _scan_switch_packages(p.parent)
+        if p not in siblings:
+            siblings.insert(0, p)
+        base_pkg, upd_pkg, is_merged = _pair_switch_packages(siblings, selected=p)
+        if not base_pkg and upd_pkg:
+            return DumpInfo(
+                ok=False,
+                source_path=str(p),
+                kind="nsz_nsp",
+                upd_pkg=upd_pkg,
+                missing_items=["Base game .nsp/.xci/.nsz (0100770008DD8000)"],
+                instructions=(
+                    "You selected only the v1.4.0 update package. Put the Base game file in the same folder "
+                    "(or select a merged/super .nsp/.xci containing both Base + v1.4.0)."
+                ),
+            )
+        ext_label = p.suffix.upper()
+        if is_merged:
+            msg = (
+                f"Single {ext_label} selected (treated as merged Base + v1.4.0). "
+                "Provide prod.keys below to extract & build."
+            )
+        else:
+            msg = (
+                f"Switch Base + v1.4.0 Update ({Path(base_pkg).suffix.upper()} + "
+                f"{Path(upd_pkg).suffix.upper()}) auto-paired! Provide prod.keys below to extract & build."
+            )
+        return DumpInfo(
+            ok=True,
+            source_path=str(p),
+            kind="nsz_nsp",
+            base_pkg=base_pkg,
+            upd_pkg=upd_pkg,
+            instructions=msg,
+        )
+
+    # 2. .zip archive
     if p.is_file() and p.suffix.lower() == ".zip":
         try:
             with zipfile.ZipFile(p, "r") as zf:
                 names = zf.namelist()
                 main_entry = None
                 has_romfs = False
+                has_keys = False
+                has_pkg = False
                 for n in names:
                     nl = n.lower().replace("\\", "/")
                     if nl.endswith("/exefs/main") or nl == "exefs/main":
                         main_entry = n
                     if "/romfs/" in nl or nl.startswith("romfs/"):
                         has_romfs = True
+                    if Path(nl).name == "prod.keys" and not nl.endswith("/"):
+                        has_keys = True
+                    if any(nl.endswith(ext) for ext in SWITCH_PKG_EXTS):
+                        has_pkg = True
+
+                if not main_entry and not has_romfs:
+                    if has_keys:
+                        return DumpInfo(
+                            ok=False,
+                            source_path=str(p),
+                            kind="invalid",
+                            missing_items=["This .zip contains prod.keys, not game files"],
+                            instructions="Select this .zip in the 'Keys (for .nsp/.xci/.nsz)' field below, not Game Files.",
+                        )
+                    if has_pkg:
+                        return DumpInfo(
+                            ok=False,
+                            source_path=str(p),
+                            kind="invalid",
+                            missing_items=[".zip contains .nsp/.xci/.nsz packages"],
+                            instructions="Unzip the .nsp/.xci/.nsz file(s) first, then select the extracted file or folder.",
+                        )
+
                 missing = []
                 build_id = ""
                 if not main_entry:
@@ -166,7 +354,7 @@ def inspect_dump(path_str: str) -> DumpInfo:
                         missing_items=missing,
                         instructions=(
                             "Your .zip must contain decrypted MHGU v1.4.0 exefs/ (main, sdk, subsdk*) "
-                            "and romfs/ folders. Re-dump base + v1.4.0 update together."
+                            "and romfs/ folders, or unzip it if it contains .nsp/.xci files."
                         ),
                     )
                 return DumpInfo(
@@ -188,70 +376,65 @@ def inspect_dump(path_str: str) -> DumpInfo:
                 instructions="The .zip archive appears corrupted or encrypted. Re-download or extract it manually.",
             )
 
+    # 3. Directory (prefer valid extracted exefs/+romfs/, else check .nsp/.xci/.nsz)
     if p.is_dir():
-        # Check for raw Switch .nsz / .nsp packages first
-        pkgs = sorted(
-            [f for f in p.iterdir() if f.is_file() and f.suffix.lower() in (".nsz", ".nsp")],
-            key=lambda f: f.stat().st_size,
-            reverse=True,
-        )
+        search_root = p.parent if p.name.lower() in ("exefs", "romfs") and (p.parent / "exefs" / "main").is_file() else p
+        ex, ro = _find_exefs_romfs_in_dir(search_root)
+        extracted_build_id = _read_nso_build_id((ex / "main").read_bytes()[:0x80]) if (ex and (ex / "main").is_file()) else ""
+        if ex and ro and extracted_build_id == EXPECTED_BUILD_ID:
+            try:
+                romfs_count = sum(1 for _ in ro.rglob("*") if _.is_file())
+            except OSError:
+                romfs_count = 0
+            if romfs_count > 0:
+                return DumpInfo(
+                    ok=True,
+                    source_path=str(search_root),
+                    kind="folder",
+                    exefs_path=str(ex),
+                    romfs_path=str(ro),
+                    build_id=extracted_build_id,
+                    romfs_count=romfs_count,
+                    instructions=f"Valid MHGU v1.4.0 dump ({romfs_count:,} RomFS files). Ready to build.",
+                )
+
+        pkgs = _scan_switch_packages(p)
         if pkgs:
-            base_pkg = None
-            upd_pkg = None
-            for f in pkgs:
-                un = f.name.upper()
-                if "0100770008DD8800" in un or "V262144" in un or "UPDATE" in un:
-                    upd_pkg = upd_pkg or str(f)
-                elif "0100770008DD8000" in un or "V0]" in un or "BASE" in un:
-                    base_pkg = base_pkg or str(f)
-            if not base_pkg and pkgs:
-                base_pkg = str(pkgs[0])
-            if not upd_pkg and len(pkgs) >= 2:
-                upd_pkg = str(pkgs[-1])
-            missing = []
-            if not base_pkg:
-                missing.append("Base game .nsz/.nsp (0100770008DD8000)")
-            if not upd_pkg:
-                missing.append("v1.4.0 update .nsz/.nsp (0100770008DD8800 / v262144)")
-            if missing:
+            base_pkg, upd_pkg, is_merged = _pair_switch_packages(pkgs)
+            if not base_pkg and upd_pkg:
                 return DumpInfo(
                     ok=False,
                     source_path=str(p),
                     kind="nsz_nsp",
-                    base_pkg=base_pkg,
                     upd_pkg=upd_pkg,
-                    missing_items=missing,
+                    missing_items=["Base game .nsp/.xci/.nsz (0100770008DD8000)"],
                     instructions=(
-                        "Put both the MHGU base game (.nsz/.nsp) and the v1.4.0 update (.nsz/.nsp) "
-                        "in this folder, then select your prod.keys (or ProdKeys*.zip)."
+                        "Found only the v1.4.0 update package. Put the Base game .nsp/.xci/.nsz in this folder too, "
+                        "then select your prod.keys below."
                     ),
                 )
+            msg = (
+                f"Single {Path(base_pkg).suffix.upper()} detected (treated as merged Base + v1.4.0). Provide prod.keys below."
+                if is_merged
+                else f"Switch Base + v1.4.0 Update ({Path(base_pkg).suffix.upper()} + {Path(upd_pkg).suffix.upper()}) detected. Provide prod.keys below."
+            )
             return DumpInfo(
                 ok=True,
                 source_path=str(p),
                 kind="nsz_nsp",
                 base_pkg=base_pkg,
                 upd_pkg=upd_pkg,
-                instructions=(
-                    f"Switch Base + v1.4.0 Update ({Path(base_pkg).suffix.upper()}) detected. "
-                    "Provide prod.keys (or ProdKeys*.zip) below to extract & build."
-                ),
+                instructions=msg,
             )
 
-        ex, ro = _find_exefs_romfs_in_dir(p)
         missing = []
-        build_id = ""
+        build_id = extracted_build_id
         if not ex or not (ex / "main").is_file():
             missing.append("exefs/main")
-        else:
-            with open(ex / "main", "rb") as fh:
-                build_id = _read_nso_build_id(fh.read(0x80))
-            if not build_id:
-                missing.append("exefs/main is not a valid NSO0 binary (is it still encrypted?)")
-            elif build_id != EXPECTED_BUILD_ID:
-                missing.append(
-                    f"Wrong MHGU version: Build ID {build_id} (need v1.4.0: {EXPECTED_BUILD_ID})"
-                )
+        elif not build_id:
+            missing.append("exefs/main is not a valid NSO0 binary (is it still encrypted?)")
+        elif build_id != EXPECTED_BUILD_ID:
+            missing.append(f"Wrong MHGU version (Build ID {build_id}, need v1.4.0 {EXPECTED_BUILD_ID})")
         romfs_count = 0
         if not ro or not ro.is_dir():
             missing.append("romfs/ folder")
@@ -260,42 +443,30 @@ def inspect_dump(path_str: str) -> DumpInfo:
                 romfs_count = sum(1 for _ in ro.rglob("*") if _.is_file())
             except OSError:
                 romfs_count = 0
-            if romfs_count < 100:
-                missing.append(f"romfs/ looks incomplete ({romfs_count} files found)")
-        if missing:
-            return DumpInfo(
-                ok=False,
-                source_path=str(p),
-                kind="folder",
-                exefs_path=str(ex) if ex else None,
-                romfs_path=str(ro) if ro else None,
-                build_id=build_id,
-                romfs_count=romfs_count,
-                missing_items=missing,
-                instructions=(
-                    "Place decrypted MHGU v1.4.0 exefs/ and romfs/ inside one folder and select it. "
-                    "If you only have encrypted .nsp/.xci files, extract/merge base + v1.4.0 update first."
-                ),
-            )
+            if romfs_count == 0:
+                missing.append("romfs/ is empty")
+
         return DumpInfo(
-            ok=True,
+            ok=False,
             source_path=str(p),
             kind="folder",
-            exefs_path=str(ex),
-            romfs_path=str(ro),
+            exefs_path=str(ex) if ex else None,
+            romfs_path=str(ro) if ro else None,
             build_id=build_id,
             romfs_count=romfs_count,
-            instructions=f"Valid MHGU v1.4.0 dump ({romfs_count:,} RomFS files). Ready to build.",
+            missing_items=missing,
+            instructions=(
+                "Select a folder containing MHGU v1.4.0 .nsp/.xci/.nsz files OR decrypted exefs/ and romfs/ folders."
+            ),
         )
 
     return DumpInfo(
         ok=False,
         source_path=str(p),
         kind="invalid",
-        missing_items=["Unsupported file type (expected folder or .zip)"],
-        instructions="Select a folder containing exefs/ and romfs/, or a .zip archive containing them.",
+        missing_items=[f"Unsupported file type '{p.suffix}' (expected .nsp, .xci, .nsz, .zip, or folder)"],
+        instructions="Select an MHGU v1.4.0 .nsp / .xci / .nsz file, a .zip archive, or a folder.",
     )
-
 
 def detect_toolchain() -> ToolchainInfo:
     # 1. Bundled portable LLVM
@@ -403,14 +574,14 @@ def _verify_elf64_dyn(so_path: Path) -> Tuple[bool, str]:
     return True, f"ELF64 ET_DYN x86_64 OK ({sz / (1024*1024):.1f} MiB)"
 
 
-def _resolve_nsz_hactool() -> Tuple[Optional[str], Optional[str], str]:
-    """Returns (nsz_cmd, hactool_cmd, mode) where mode is 'native' or 'wsl'."""
+def _resolve_nsz_hactool(need_nsz: bool = False) -> Tuple[Optional[str], Optional[str], str]:
+    """Returns (nsz_cmd, hactool_cmd, mode) where mode is 'native', 'wsl', or 'missing'."""
     ext = ".exe" if os.name == "nt" else ""
     bundled_nsz = BASE_DIR / "tools" / f"nsz{ext}"
     bundled_hac = BASE_DIR / "tools" / f"hactool{ext}"
     nsz_local = str(bundled_nsz) if bundled_nsz.is_file() else shutil.which("nsz")
     hac_local = str(bundled_hac) if bundled_hac.is_file() else shutil.which("hactool")
-    if hac_local and nsz_local:
+    if hac_local and (not need_nsz or nsz_local):
         return nsz_local, hac_local, "native"
     if os.name == "nt" and shutil.which("wsl"):
         probe = (
@@ -424,6 +595,7 @@ def _resolve_nsz_hactool() -> Tuple[Optional[str], Optional[str], str]:
                 input=probe.replace("\r\n", "\n").encode("utf-8"),
                 capture_output=True,
                 timeout=10,
+                creationflags=_NO_WIN,
             )
             stdout_txt = r.stdout.decode("utf-8", errors="replace")
             parts = stdout_txt.strip().splitlines()[-1].split("|")
@@ -436,6 +608,52 @@ def _resolve_nsz_hactool() -> Tuple[Optional[str], Optional[str], str]:
     return None, None, "missing"
 
 
+def _extract_titlekeys_from_dirs(dirs: List[Path], out_file: Path, extra_title_keys: Optional[Path] = None) -> int:
+    entries: List[str] = []
+    if extra_title_keys and extra_title_keys.is_file():
+        for line in extra_title_keys.read_text(encoding="utf-8", errors="ignore").splitlines():
+            s = line.strip()
+            if s and "=" in s and not s.startswith("#"):
+                entries.append(s)
+    for d in dirs:
+        if not d.is_dir():
+            continue
+        for t in sorted(d.glob("*.tik")):
+            data = t.read_bytes()
+            if len(data) >= 0x2B0:
+                rights_id = data[0x2A0:0x2B0].hex()
+                title_key = data[0x180:0x190].hex()
+                entries.append(f"{rights_id}={title_key}")
+    if entries:
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        out_file.write_text("\n".join(dict.fromkeys(entries)) + "\n", encoding="utf-8")
+    return len(entries)
+
+
+def _run_hactool(cmd: List[str], env: dict, log_path: Path, cancel_ev: Optional[threading.Event] = None) -> str:
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env=env,
+        creationflags=_NO_WIN,
+    )
+    assert proc.stdout is not None
+    chunks: List[str] = []
+    for raw in proc.stdout:
+        if cancel_ev and cancel_ev.is_set():
+            proc.kill()
+            raise RuntimeError("Cancelled by user")
+        chunks.append(raw.decode("utf-8", errors="replace"))
+    rc = proc.wait()
+    out_txt = "".join(chunks)
+    log_path.write_text(out_txt, encoding="utf-8", errors="replace")
+    if rc != 0:
+        tail = "\n".join(out_txt.splitlines()[-25:])
+        raise RuntimeError(f"hactool failed (exit code {rc}):\n{tail}")
+    return out_txt
+
+
 def extract_nsz_nsp(
     dump: DumpInfo,
     keys_path: str,
@@ -445,94 +663,99 @@ def extract_nsz_nsp(
     progress: ProgressFn,
     cancel_ev: Optional[threading.Event] = None,
 ) -> Path:
-    if dump.kind != "nsz_nsp" or not dump.base_pkg or not dump.upd_pkg:
-        raise RuntimeError("Invalid NSZ/NSP dump info (need both base and v1.4.0 update).")
-    kp = Path(keys_path.strip().strip('"')) if keys_path else None
+    if dump.kind != "nsz_nsp" or not dump.base_pkg:
+        raise RuntimeError("Invalid Switch package dump info (select a .nsp, .xci, or .nsz file/folder).")
+    resolved_keys = find_prod_keys(keys_path, dump.source_path)
+    kp = Path(resolved_keys) if resolved_keys else None
     if not kp or not kp.is_file():
         raise RuntimeError(
-            "Missing prod.keys! Select your prod.keys file (or ProdKeys*.zip) to decrypt Switch .nsz/.nsp packages."
+            "Missing prod.keys! Select your prod.keys file (or ProdKeys*.zip) to decrypt Switch .nsp/.xci/.nsz packages."
         )
-    nsz_bin, hac_bin, mode = _resolve_nsz_hactool()
+
+    base_p = Path(dump.base_pkg)
+    upd_p = Path(dump.upd_pkg) if dump.upd_pkg else None
+    need_nsz = base_p.suffix.lower() == ".nsz" or (upd_p is not None and upd_p.suffix.lower() == ".nsz")
+
+    nsz_bin, hac_bin, mode = _resolve_nsz_hactool(need_nsz=need_nsz)
     if not hac_bin:
         raise RuntimeError(
-            "hactool not found. Install hactool on PATH (or place hactool.exe in tools/), "
-            "or install it inside WSL2."
+            "hactool not found. Re-download the Helper or place hactool(.exe) in tools/."
         )
-    base_p = Path(dump.base_pkg)
-    upd_p = Path(dump.upd_pkg)
-    need_nsz = base_p.suffix.lower() == ".nsz" or upd_p.suffix.lower() == ".nsz"
     if need_nsz and not nsz_bin:
         raise RuntimeError(
-            "nsz not found (required to decompress .nsz files). Install with `pip install nsz` "
-            "or provide already-decompressed .nsp files."
+            "nsz not found (required to decompress .nsz files). "
+            "Install nsz (`pip install nsz`) or decompress your .nsz to .nsp first."
         )
 
     out_game_dir.mkdir(parents=True, exist_ok=True)
-    tmp_keys_win = Path(tempfile.mkdtemp(prefix="mhgu_keys_"))
+    out_exefs = out_game_dir / "exefs"
+    out_romfs = out_game_dir / "romfs"
+    out_exefs.mkdir(parents=True, exist_ok=True)
+    if not exefs_only:
+        out_romfs.mkdir(parents=True, exist_ok=True)
+
+    tmp_work = Path(tempfile.mkdtemp(prefix="mhgu_pkg_"))
     try:
-        # 1. Stage prod.keys (+ optional title.keys) into temporary directory
+        tmp_home = tmp_work / "home"
+        switch_dir = tmp_home / ".switch"
+        switch_dir.mkdir(parents=True, exist_ok=True)
+        extra_tk: Optional[Path] = None
+
+        # 1. Stage prod.keys (+ optional title.keys)
         if kp.suffix.lower() == ".zip":
             with zipfile.ZipFile(kp, "r") as zf:
                 found_prod = False
                 for n in zf.namelist():
                     bn = Path(n).name.lower()
                     if bn in ("prod.keys", "title.keys") and not n.endswith("/"):
-                        (tmp_keys_win / bn).write_bytes(zf.read(n))
+                        (switch_dir / bn).write_bytes(zf.read(n))
                         if bn == "prod.keys":
                             found_prod = True
+                        elif bn == "title.keys":
+                            extra_tk = switch_dir / "title.keys"
                 if not found_prod:
                     raise RuntimeError(f"No prod.keys found inside {kp.name}")
         else:
-            shutil.copy2(kp, tmp_keys_win / "prod.keys")
+            shutil.copy2(kp, switch_dir / "prod.keys")
+            sibling_tk = kp.parent / "title.keys"
+            if sibling_tk.is_file():
+                extra_tk = sibling_tk
 
-        prod_keys_win = tmp_keys_win / "prod.keys"
+        prod_keys = switch_dir / "prod.keys"
 
-        if mode == "wsl":
+        if mode == "wsl" and need_nsz:
             progress(0.05, "Preparing NSZ/NSP extraction in WSL2...")
-            log(f"[extract] Using WSL2 hactool ({hac_bin})" + (f" + nsz ({nsz_bin})" if need_nsz else ""))
-            out_exefs_win = out_game_dir / "exefs"
-            out_romfs_win = out_game_dir / "romfs"
-            out_exefs_win.mkdir(parents=True, exist_ok=True)
-            if not exefs_only:
-                out_romfs_win.mkdir(parents=True, exist_ok=True)
-
+            log(f"[extract] Using WSL2 hactool ({hac_bin}) + nsz ({nsz_bin})")
+            upd_wsl = _to_wsl_path(upd_p) if upd_p else ""
             wsl_script = f"""set -euo pipefail
 WORK=$(mktemp -d "$HOME/.cache/mhgu_helper_ext_XXXXXX")
 TMP_HOME="$WORK/home"
 mkdir -p "$WORK/nsp" "$WORK/nca-base" "$WORK/nca-upd" "$TMP_HOME/.switch"
 trap 'rm -rf "$WORK"' EXIT
 
-PROD_KEYS='{_to_wsl_path(prod_keys_win)}'
+PROD_KEYS='{_to_wsl_path(prod_keys)}'
 BASE_PKG='{_to_wsl_path(base_p)}'
-UPD_PKG='{_to_wsl_path(upd_p)}'
-OUT_EXEFS='{_to_wsl_path(out_exefs_win)}'
-OUT_ROMFS='{_to_wsl_path(out_romfs_win)}'
+UPD_PKG='{upd_wsl}'
+OUT_EXEFS='{_to_wsl_path(out_exefs)}'
+OUT_ROMFS='{_to_wsl_path(out_romfs)}'
 HAC='{hac_bin}'
 NSZ='{nsz_bin or ""}'
 
-if [[ "$BASE_PKG" == *.nsz || "$UPD_PKG" == *.nsz ]]; then
-    echo "[extract] Decompressing NSZ -> NSP (fast WSL ext4 scratch)..."
-    cp -f "$PROD_KEYS" "$TMP_HOME/.switch/prod.keys"
-    HOME="$TMP_HOME" "$NSZ" -D -t 4 -o "$WORK/nsp/" "$BASE_PKG" "$UPD_PKG" > "$WORK/nsz.log" 2>&1 || {{
-        tail -n 30 "$WORK/nsz.log" >&2
-        exit 1
-    }}
-    BASE_NSP=$(find "$WORK/nsp" -maxdepth 1 -iname '*0100770008DD8000*.nsp' | head -n1 || true)
-    UPD_NSP=$(find "$WORK/nsp" -maxdepth 1 -iname '*0100770008DD8800*.nsp' | head -n1 || true)
-    if [[ -z "$BASE_NSP" || -z "$UPD_NSP" ]]; then
-        BASE_NSP=$(ls -S "$WORK/nsp/"*.nsp | head -n1)
-        UPD_NSP=$(ls -S "$WORK/nsp/"*.nsp | tail -n1)
-    fi
+cp -f "$PROD_KEYS" "$TMP_HOME/.switch/prod.keys"
+echo "[extract] Decompressing NSZ -> NSP (fast WSL ext4 scratch)..."
+if [[ -n "$UPD_PKG" ]]; then
+    HOME="$TMP_HOME" "$NSZ" -D -t 4 -o "$WORK/nsp/" "$BASE_PKG" "$UPD_PKG" > "$WORK/nsz.log" 2>&1 || {{ tail -n 30 "$WORK/nsz.log" >&2; exit 1; }}
 else
-    BASE_NSP="$BASE_PKG"
-    UPD_NSP="$UPD_PKG"
+    HOME="$TMP_HOME" "$NSZ" -D -t 4 -o "$WORK/nsp/" "$BASE_PKG" > "$WORK/nsz.log" 2>&1 || {{ tail -n 30 "$WORK/nsz.log" >&2; exit 1; }}
 fi
-
-echo "[extract] Unpacking NSPs -> NCAs..."
+BASE_NSP=$(find "$WORK/nsp" -maxdepth 1 -iname '*0100770008DD8000*.nsp' | head -n1 || true)
+UPD_NSP=$(find "$WORK/nsp" -maxdepth 1 -iname '*0100770008DD8800*.nsp' | head -n1 || true)
+if [[ -z "$BASE_NSP" ]]; then BASE_NSP=$(ls -S "$WORK/nsp/"*.nsp | head -n1); fi
+echo "[extract] Unpacking NSP -> NCAs..."
 "$HAC" -t pfs0 -k "$PROD_KEYS" --disablekeywarns --outdir="$WORK/nca-base" "$BASE_NSP" > "$WORK/nca-base.log" 2>&1
-"$HAC" -t pfs0 -k "$PROD_KEYS" --disablekeywarns --outdir="$WORK/nca-upd" "$UPD_NSP" > "$WORK/nca-upd.log" 2>&1
-
-# Extract titlekeys from .tik files into isolated temp HOME/.switch/title.keys
+if [[ -n "$UPD_NSP" && "$UPD_NSP" != "$BASE_NSP" ]]; then
+    "$HAC" -t pfs0 -k "$PROD_KEYS" --disablekeywarns --outdir="$WORK/nca-upd" "$UPD_NSP" > "$WORK/nca-upd.log" 2>&1
+fi
 python3 - "$WORK/nca-base" "$WORK/nca-upd" "$TMP_HOME/.switch/title.keys" <<'PY'
 import glob, sys
 out = []
@@ -540,34 +763,20 @@ for d in (sys.argv[1], sys.argv[2]):
     for t in sorted(glob.glob(f"{{d}}/*.tik")):
         data = open(t, "rb").read()
         if len(data) >= 0x2B0:
-            rights_id = data[0x2A0:0x2B0].hex()
-            title_key = data[0x180:0x190].hex()
-            out.append(f"{{rights_id}}={{title_key}}")
+            out.append(f"{{data[0x2A0:0x2B0].hex()}}={{data[0x180:0x190].hex()}}")
 if out:
-    open(sys.argv[3], "w").write("\\n".join(out) + "\\n")
-print(f"[extract] Extracted {{len(out)}} titlekey(s) from tickets")
+    open(sys.argv[3], "w").write("\n".join(out) + "\n")
 PY
-
 BASE_PROG=$(ls -S "$WORK/nca-base/"*.nca | grep -v '\\.cnmt\\.nca$' | head -n1)
-UPD_PROG=$(ls -S "$WORK/nca-upd/"*.nca | grep -v '\\.cnmt\\.nca$' | head -n1)
-
-echo "[extract] Merging Base + v1.4.0 Update and extracting ExeFS{' only' if exefs_only else ' + RomFS'}..."
+UPD_PROG=$(ls -S "$WORK/nca-upd/"*.nca 2>/dev/null | grep -v '\\.cnmt\\.nca$' | head -n1 || true)
 ROMFS_ARG=""
-if [[ "{1 if exefs_only else 0}" -eq 0 ]]; then
-    ROMFS_ARG="--romfsdir=$OUT_ROMFS"
+if [[ "{1 if exefs_only else 0}" -eq 0 ]]; then ROMFS_ARG="--romfsdir=$OUT_ROMFS"; fi
+if [[ -n "$UPD_PROG" ]]; then
+    HOME="$TMP_HOME" "$HAC" -y -k "$PROD_KEYS" --disablekeywarns --basenca="$BASE_PROG" "$UPD_PROG" --exefsdir="$OUT_EXEFS" $ROMFS_ARG > "$WORK/extract.log" 2>&1 || {{ tail -n 30 "$WORK/extract.log" >&2; exit 1; }}
+else
+    HOME="$TMP_HOME" "$HAC" -y -k "$PROD_KEYS" --disablekeywarns "$BASE_PROG" --exefsdir="$OUT_EXEFS" $ROMFS_ARG > "$WORK/extract.log" 2>&1 || {{ tail -n 30 "$WORK/extract.log" >&2; exit 1; }}
 fi
-HOME="$TMP_HOME" "$HAC" -y -k "$PROD_KEYS" --disablekeywarns \\
-    --basenca="$BASE_PROG" "$UPD_PROG" \\
-    --exefsdir="$OUT_EXEFS" $ROMFS_ARG > "$WORK/extract.log" 2>&1 || {{
-        tail -n 30 "$WORK/extract.log" >&2
-        exit 1
-    }}
-if grep -q "(FAIL)" "$WORK/extract.log"; then
-    echo "ERROR: hactool reported hash verification failure!" >&2
-    grep -n "(FAIL)" "$WORK/extract.log" | head -n 20 >&2
-    exit 1
-fi
-echo "[extract] Hash verification clean (zero FAIL entries)."
+if grep -q "(FAIL)" "$WORK/extract.log"; then grep -n "(FAIL)" "$WORK/extract.log" | head -n 20 >&2; exit 1; fi
 """
             proc = subprocess.Popen(
                 ["wsl", "--", "bash"],
@@ -575,6 +784,7 @@ echo "[extract] Hash verification clean (zero FAIL entries)."
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 bufsize=0,
+                creationflags=_NO_WIN,
             )
             assert proc.stdin is not None and proc.stdout is not None
             proc.stdin.write(wsl_script.replace("\r\n", "\n").encode("utf-8"))
@@ -590,17 +800,97 @@ echo "[extract] Hash verification clean (zero FAIL entries)."
             if rc != 0:
                 raise RuntimeError(f"NSZ/NSP extraction failed (exit code {rc})")
         else:
-            raise RuntimeError(
-                "Native Windows NSZ/NSP extraction is not yet bundled in this build. "
-                "Either extract exefs/+romfs/ first, or run on a machine with WSL2 + nsz + hactool."
-            )
+            # Native cross-platform extraction using bundled/system hactool
+            env = os.environ.copy()
+            env["HOME"] = str(tmp_home)
+            env["USERPROFILE"] = str(tmp_home)
+            progress(0.05, f"Unpacking {base_p.suffix.upper()} with hactool...")
+            log(f"[extract] Using native hactool ({hac_bin})")
 
-        main_bin = out_game_dir / "exefs" / "main"
+            def _unpack_pkg(pkg_file: Path, out_nca_dir: Path, log_file: Path) -> None:
+                out_nca_dir.mkdir(parents=True, exist_ok=True)
+                ext = pkg_file.suffix.lower()
+                if ext == ".nsz":
+                    assert nsz_bin is not None
+                    nsp_dir = tmp_work / ("nsp_" + out_nca_dir.name)
+                    nsp_dir.mkdir(parents=True, exist_ok=True)
+                    log(f"[extract] Decompressing {pkg_file.name} -> .nsp...")
+                    _run_hactool([nsz_bin, "-D", "-t", "4", "-o", str(nsp_dir), str(pkg_file)], env, log_file, cancel_ev)
+                    nsps = sorted(nsp_dir.glob("*.nsp"), key=lambda f: f.stat().st_size, reverse=True)
+                    if not nsps:
+                        raise RuntimeError(f"nsz produced no .nsp from {pkg_file.name}")
+                    pkg_file = nsps[0]
+                    ext = ".nsp"
+                if ext == ".xci":
+                    cmd = [hac_bin, "-t", "xci", "-k", str(prod_keys), "--disablekeywarns", f"--securedir={out_nca_dir}", str(pkg_file)]
+                else:
+                    cmd = [hac_bin, "-t", "pfs0", "-k", str(prod_keys), "--disablekeywarns", f"--outdir={out_nca_dir}", str(pkg_file)]
+                _run_hactool(cmd, env, log_file, cancel_ev)
+
+            nca_base_dir = tmp_work / "nca-base"
+            nca_upd_dir = tmp_work / "nca-upd"
+            _unpack_pkg(base_p, nca_base_dir, tmp_work / "nca-base.log")
+            if upd_p and upd_p != base_p:
+                _unpack_pkg(upd_p, nca_upd_dir, tmp_work / "nca-upd.log")
+
+            tk_count = _extract_titlekeys_from_dirs(
+                [nca_base_dir, nca_upd_dir],
+                switch_dir / "title.keys",
+                extra_title_keys=extra_tk,
+            )
+            if tk_count:
+                log(f"[extract] Extracted {tk_count} titlekey(s) from tickets")
+
+            def _program_ncas(d: Path) -> List[Path]:
+                if not d.is_dir():
+                    return []
+                ncas = [
+                    f for f in d.rglob("*.nca")
+                    if f.is_file() and not f.name.lower().endswith(".cnmt.nca") and f.stat().st_size >= 1024 * 1024
+                ]
+                return sorted(ncas, key=lambda f: f.stat().st_size, reverse=True)
+
+            base_ncas = _program_ncas(nca_base_dir)
+            upd_ncas = _program_ncas(nca_upd_dir) if (upd_p and upd_p != base_p) else []
+            if not base_ncas:
+                raise RuntimeError(
+                    f"No Program NCA found inside {base_p.name}. Is it a valid Switch .nsp/.xci and do your prod.keys match?"
+                )
+
+            cmd_extract = [hac_bin, "-y", "-k", str(prod_keys), "--disablekeywarns"]
+            if upd_ncas:
+                log(f"[extract] Merging Base ({base_ncas[0].name}) + Update ({upd_ncas[0].name})...")
+                cmd_extract.extend([f"--basenca={base_ncas[0]}", str(upd_ncas[0])])
+            elif len(base_ncas) >= 2 and base_ncas[1].stat().st_size >= 20 * 1024 * 1024:
+                log(f"[extract] Merging single-package NCAs ({base_ncas[0].name} + {base_ncas[1].name})...")
+                cmd_extract.extend([f"--basenca={base_ncas[0]}", str(base_ncas[1])])
+            else:
+                log(f"[extract] Extracting single Program NCA ({base_ncas[0].name})...")
+                cmd_extract.append(str(base_ncas[0]))
+
+            cmd_extract.append(f"--exefsdir={out_exefs}")
+            if not exefs_only:
+                cmd_extract.append(f"--romfsdir={out_romfs}")
+            progress(0.10, "Extracting ExeFS..." if exefs_only else "Extracting ExeFS + RomFS (may take 1-2 min)...")
+            extract_out = _run_hactool(cmd_extract, env, tmp_work / "extract.log", cancel_ev)
+            if "(FAIL)" in extract_out:
+                fails = "\n".join([l for l in extract_out.splitlines() if "(FAIL)" in l][:15])
+                raise RuntimeError(f"hactool reported hash verification failure (bad dump or wrong keys):\n{fails}")
+            if "Unable to match rights id to titlekey" in extract_out:
+                raise RuntimeError("Missing titlekey for NCA decryption (verify your dump includes .tik or valid prod.keys).")
+            log("[extract] Hash verification clean (zero FAIL entries).")
+
+        main_bin = out_exefs / "main"
         if not main_bin.is_file():
-            raise RuntimeError("Extraction completed but exefs/main is missing.")
+            raise RuntimeError("Extraction completed but exefs/main is missing (bad dump or wrong prod.keys).")
         raw_hdr = main_bin.read_bytes()[:0x80]
         bid = _read_nso_build_id(raw_hdr)
         if bid != EXPECTED_BUILD_ID:
+            if not upd_p:
+                raise RuntimeError(
+                    f"Extracted exefs/main Build ID {bid} is NOT v1.4.0 ({EXPECTED_BUILD_ID}). "
+                    "It looks like you selected only the Base game without the v1.4.0 update!"
+                )
             raise RuntimeError(
                 f"Extracted exefs/main Build ID {bid} does not match MHGU v1.4.0 ({EXPECTED_BUILD_ID})."
             )
@@ -609,10 +899,90 @@ echo "[extract] Hash verification clean (zero FAIL entries)."
             raise RuntimeError(f"Extracted exefs/main SHA-256 mismatch: {sha}")
         log(f"[extract] VERIFIED MHGU v1.4.0 exefs/main (Build ID {bid}, SHA-256 OK)")
         progress(0.18, "Extraction verified (MHGU v1.4.0)")
-        return out_game_dir / "exefs"
+        return out_exefs
     finally:
-        shutil.rmtree(tmp_keys_win, ignore_errors=True)
+        shutil.rmtree(tmp_work, ignore_errors=True)
 
+
+def materialize_dump(
+    dump: DumpInfo,
+    keys_path: str,
+    out_dir: Path,
+    exefs_only: bool,
+    log: LogFn,
+    progress: ProgressFn,
+    cancel_ev: Optional[threading.Event] = None,
+) -> DumpInfo:
+    """Ensure dump is an extracted folder with exefs/ (and romfs/ if not exefs_only), reusing cache."""
+    if dump.kind == "folder":
+        return dump
+
+    ext_dir = out_dir / "extracted_game"
+    cached_ex = ext_dir / "exefs"
+    cached_ro = ext_dir / "romfs"
+    ex_valid = (
+        (cached_ex / "main").is_file()
+        and (cached_ex / "sdk").is_file()
+        and _read_nso_build_id((cached_ex / "main").read_bytes()[:0x80]) == EXPECTED_BUILD_ID
+    )
+    ro_valid = cached_ro.is_dir() and any(cached_ro.iterdir()) if cached_ro.is_dir() else False
+
+    if ex_valid and (exefs_only or ro_valid):
+        log(f"[extract] Reusing verified extracted game files in {ext_dir}")
+        return DumpInfo(
+            ok=True,
+            source_path=str(ext_dir),
+            kind="folder",
+            exefs_path=str(cached_ex),
+            romfs_path=str(cached_ro) if ro_valid else None,
+            build_id=EXPECTED_BUILD_ID,
+            instructions="Materialized from cache.",
+        )
+
+    if dump.kind == "nsz_nsp":
+        extract_nsz_nsp(dump, keys_path, ext_dir, exefs_only=exefs_only, log=log, progress=progress, cancel_ev=cancel_ev)
+        return DumpInfo(
+            ok=True,
+            source_path=str(ext_dir),
+            kind="folder",
+            exefs_path=str(cached_ex),
+            romfs_path=str(cached_ro) if (not exefs_only and cached_ro.is_dir()) else None,
+            build_id=EXPECTED_BUILD_ID,
+            instructions="Extracted from Switch package.",
+        )
+
+    if dump.kind == "zip":
+        progress(0.05, "Extracting game files from .zip...")
+        log(f"[extract] Unpacking .zip -> {ext_dir}...")
+        ext_dir.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(dump.source_path, "r") as zf:
+            for n in zf.namelist():
+                nl = n.replace("\\", "/")
+                if nl.endswith("/"):
+                    continue
+                low = nl.lower()
+                rel_target: Optional[Path] = None
+                idx_ex = low.find("exefs/")
+                idx_ro = low.find("romfs/")
+                if idx_ex >= 0:
+                    rel_target = cached_ex / nl[idx_ex + len("exefs/"):]
+                elif not exefs_only and idx_ro >= 0:
+                    rel_target = cached_ro / nl[idx_ro + len("romfs/"):]
+                if rel_target is not None:
+                    rel_target.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(n) as s, open(rel_target, "wb") as d:
+                        shutil.copyfileobj(s, d)
+        return DumpInfo(
+            ok=True,
+            source_path=str(ext_dir),
+            kind="folder",
+            exefs_path=str(cached_ex),
+            romfs_path=str(cached_ro) if (not exefs_only and cached_ro.is_dir()) else None,
+            build_id=EXPECTED_BUILD_ID,
+            instructions="Extracted from .zip.",
+        )
+
+    return dump
 
 def build_mhgugame_so(
     dump: DumpInfo,
@@ -1382,6 +1752,7 @@ def export_usb(
     mods_dir: Optional[Path],
     log: LogFn,
     progress: ProgressFn,
+    dump: Optional[DumpInfo] = None,
 ) -> Path:
     dest_root.mkdir(parents=True, exist_ok=True)
     if include_app and APP_DIR.is_dir():
@@ -1411,6 +1782,21 @@ def export_usb(
             mods_dest,
             ignore=shutil.ignore_patterns("_downloads"),
         )
+
+    if dump and dump.ok and dump.kind == "folder":
+        if dump.exefs_path and Path(dump.exefs_path).is_dir():
+            ex_dest = mhgu_dest / "exefs"
+            if ex_dest.exists():
+                shutil.rmtree(ex_dest)
+            shutil.copytree(dump.exefs_path, ex_dest)
+            log(f"[usb] Copied exefs/ -> {ex_dest}")
+        if dump.romfs_path and Path(dump.romfs_path).is_dir():
+            progress(0.85, "Copying romfs/ to USB staging (may take a few minutes)...")
+            ro_dest = mhgu_dest / "romfs"
+            if ro_dest.exists():
+                shutil.rmtree(ro_dest)
+            shutil.copytree(dump.romfs_path, ro_dest)
+            log(f"[usb] Copied romfs/ -> {ro_dest}")
 
     readme = dest_root / "README_USB.txt"
     readme.write_text(

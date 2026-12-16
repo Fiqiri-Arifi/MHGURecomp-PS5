@@ -20,6 +20,7 @@ or console firmware are included in any package or repository.
 | LLVM / Clang / LLD 23.1.7 (bundled in PC Helpers) | `llvm/llvm-project` | Apache-2.0 WITH LLVM-exception |
 | CPython 3.13 (bundled in PC Helpers) | `python/cpython` / `astral-sh/python-build-standalone` | PSF-2.0 |
 | python-lz4 | `python-lz4/python-lz4` | BSD-3-Clause |
+| hactool (Switch NSP/XCI extraction, bundled in PC Helpers) | `SciresM/hactool` | ISC |
 
 Full source code and build patches for all modified components are published
 alongside this release and listed in `SOURCES.txt`.
