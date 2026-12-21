@@ -4711,3 +4711,45 @@ index 13938c6..ea512aa 100644
  __asm__(".pushsection .rodata\n.globl mhgu_icon_png\nmhgu_icon_png:\n.incbin \"extras/icon/mhgurecomp-128.png\"\n"
          ".globl mhgu_icon_png_end\nmhgu_icon_png_end:\n.popsection");
  extern const unsigned char mhgu_icon_png[], mhgu_icon_png_end[];
+diff --git a/runtime/forge.c b/runtime/forge.c
+index 5c6ad0c..dc32de4 100644
+--- a/runtime/forge.c
++++ b/runtime/forge.c
+@@ -46,6 +46,7 @@
+ #define OFF_SYSTEM_DTOR 0x88784Cu
+ #define OFF_MOUNT_SAVE  0x878DA0u  // sSavedata's mount
+ #define OFF_JOB_SAFE    0x212041Cu
++#define OFF_SUPPLY_BOX_INPUT_UPDATE 0x3AF5B4u
+ 
+ #define MAX_PLUGINS (MAX_MODULES - 2)  // g_modules also holds main and sdk
+ typedef struct {
+@@ -1719,6 +1720,23 @@ static void forge_map_regions(void) {
+     interp_add_range(FORGE_STUBS, FORGE_END);
+ }
+ 
++// Guard uUISupplyBox::input_update against Forge plugins (e.g. better_inputs.nro)
++// that advance cursor_x/cursor_y without checking the game's multiplayer host-wait
++// timer (this + 0xB0) or pickup cooldown (this + 0xB4).
++static void supply_box_input_guard(Cpu *c) {
++    uint32_t obj = c->r[0];
++    if (obj && kernel_mapped(obj, 0xB8)) {
++        float t_b0, t_b4;
++        memcpy(&t_b0, G2H(obj + 0xB0), 4);
++        memcpy(&t_b4, G2H(obj + 0xB4), 4);
++        if (t_b0 > 0.0f || t_b4 > 0.0f) {
++            fnhook_call_original(c, text_addr(OFF_SUPPLY_BOX_INPUT_UPDATE));
++            return;
++        }
++    }
++    fnhook_call_next(c, text_addr(OFF_SUPPLY_BOX_INPUT_UPDATE));
++}
++
+ void forge_init(void) {
+     const char *lv = getenv("MHGU_FORGE_LOG");  // debug, info, warn, error
+     if (lv && log_level_of(lv) >= 0) log_level = log_level_of(lv), env_level = true;
+@@ -1807,4 +1825,5 @@ void forge_init(void) {
+     fnhook_set(text_addr(OFF_SYSTEM_CTOR), hle_register("forge:cSystem::cSystem", system_ctor));
+     fnhook_set(text_addr(OFF_SYSTEM_DTOR), hle_register("forge:cSystem::~cSystem", system_dtor));
+     fnhook_set(text_addr(OFF_APP_RUN), hle_register("forge:sApp::run", app_run));
++    fnhook_set_outer(text_addr(OFF_SUPPLY_BOX_INPUT_UPDATE), hle_register("forge:supply_box_input_guard", supply_box_input_guard));
+ }
