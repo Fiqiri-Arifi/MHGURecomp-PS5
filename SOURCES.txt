@@ -1,4 +1,4 @@
-# Exact Component Revisions for PPSA99888 (v0.1.2 app / v0.1.5 helper)
+# Exact Component Revisions for PPSA99888 (v0.1.3 app / v0.1.5 helper)
 
 MHGURecomp:     https://github.com/morerokk/MHGURecomp @ 7f9fcd6b0014a529e50f81f17e6efb326a89cc2c
 PS5_Vulkan:     https://github.com/mihawk-99/PS5_Vulkan @ 7f492b4c6f67a4e8c8c67a4272cfeef22abea9cc
